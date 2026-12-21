@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="RetailPro SmartRetail Management Banner.png" width="100%" alt="RetailPro Banner">
+</p>
+
 # 🛍️ SmartRetail Management System (RetailPro)
 
 A smart and user-friendly Retail Management System built using **Python, Streamlit, and SQLite**.
