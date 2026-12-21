@@ -1,0 +1,6 @@
+streamlit
+pandas
+plotly
+reportlab
+pillow
+openpyxl
