@@ -1003,6 +1003,7 @@ elif selected_page == "Supplier Management":
                     st.error("Supplier has purchase records.")
 
 
+
 # =========================================================
 # PURCHASE MANAGEMENT
 # =========================================================
@@ -1010,73 +1011,225 @@ elif selected_page == "Supplier Management":
 elif selected_page == "Purchase Management":
     require_admin()
     page_header("Purchase Management")
-    tab1,tab2 = st.tabs(["New Purchase","Purchase History"])
+    tab1, tab2 = st.tabs(["New Purchase", "Purchase History"])
+
     with tab1:
-        suppliers,products = get_suppliers(),get_products()
+        suppliers = get_suppliers()
+        products = get_products()
+
         if suppliers.empty or products.empty:
             st.warning("Add suppliers and products first.")
         else:
-            smap,pmap = make_options(suppliers,"supplier_name"),make_options(products,"product_name")
-            with st.form("purchase_form"):
-                supplier_label = st.selectbox("Supplier",list(smap.keys()))
-                purchase_date = st.date_input("Purchase Date",date.today())
-                line_count = st.number_input("Number of Items",min_value=1,max_value=10,value=1)
-                items = []
-                for i in range(int(line_count)):
-                    c1,c2,c3 = st.columns(3)
-                    label = c1.selectbox("Product",list(pmap.keys()),key=f"purchase_product_{i}")
-                    product_id = pmap[label]
-                    product_row = products[products["id"]==product_id].iloc[0]
-                    qty = c2.number_input("Quantity",min_value=1,value=1,key=f"purchase_qty_{i}")
-                    price = c3.number_input("Unit Price",min_value=0.0,
-                                            value=float(product_row["purchase_price"]),key=f"purchase_price_{i}")
-                    items.append((product_id,int(qty),float(price)))
-                submit = st.form_submit_button("Save Purchase")
-                if submit:
-                    total = sum(q*p for _,q,p in items)
+            smap = make_options(suppliers, "supplier_name")
+            pmap = make_options(products, "product_name")
+
+            st.subheader("New Purchase")
+
+            supplier_label = st.selectbox(
+                "Supplier",
+                list(smap.keys()),
+                key="purchase_supplier"
+            )
+
+            purchase_date = st.date_input(
+                "Purchase Date",
+                date.today(),
+                key="purchase_date"
+            )
+
+            line_count = st.number_input(
+                "Number of Items",
+                min_value=1,
+                max_value=10,
+                value=1,
+                step=1,
+                key="purchase_line_count"
+            )
+
+            items = []
+            total = 0.0
+
+            for i in range(int(line_count)):
+                st.markdown(f"**Item {i + 1}**")
+
+                c1, c2, c3 = st.columns(3)
+
+                label = c1.selectbox(
+                    "Product",
+                    list(pmap.keys()),
+                    key=f"purchase_product_{i}"
+                )
+
+                product_id = pmap[label]
+
+                product_row = products[
+                    products["id"] == product_id
+                ].iloc[0]
+
+                default_price = float(
+                    product_row["purchase_price"] or 0
+                )
+
+                qty = c2.number_input(
+                    "Quantity",
+                    min_value=1,
+                    value=1,
+                    step=1,
+                    key=f"purchase_qty_{i}"
+                )
+
+                price = c3.number_input(
+                    "Unit Price (₹)",
+                    min_value=0.0,
+                    value=default_price,
+                    step=1.0,
+                    key=f"purchase_price_{i}_{product_id}"
+                )
+
+                subtotal = int(qty) * float(price)
+                total += subtotal
+
+                st.caption(
+                    f"Item Subtotal: {money(subtotal)}"
+                )
+
+                items.append(
+                    (product_id, int(qty), float(price))
+                )
+
+                st.divider()
+
+            st.subheader(f"Purchase Total: {money(total)}")
+
+            if st.button(
+                "Save Purchase",
+                type="primary",
+                use_container_width=True,
+                key="save_purchase"
+            ):
+                if not items:
+                    st.error("Add at least one product.")
+                else:
                     conn = get_connection()
+
                     try:
                         cur = conn.cursor()
+
                         cur.execute("""
-                            INSERT INTO purchases(supplier_id,total_amount,purchase_date) VALUES(?,?,?)
-                        """,(smap[supplier_label],total,purchase_date.isoformat()))
+                            INSERT INTO purchases
+                            (supplier_id, total_amount, purchase_date)
+                            VALUES (?, ?, ?)
+                        """, (
+                            smap[supplier_label],
+                            total,
+                            purchase_date.isoformat()
+                        ))
+
                         purchase_id = cur.lastrowid
-                        for pid,qty,price in items:
-                            cur.execute("SELECT stock FROM products WHERE id=?",(pid,))
-                            product = cur.fetchone()
-                            if product is None:
-                                raise ValueError(f"Product ID {pid} not found.")
-                            previous = int(product["stock"])
-                            new_stock = previous+qty
+
+                        for pid, qty, price in items:
                             cur.execute("""
-                                INSERT INTO purchase_items(purchase_id,product_id,quantity,price,subtotal)
-                                VALUES(?,?,?,?,?)
-                            """,(purchase_id,pid,qty,price,qty*price))
-                            cur.execute("UPDATE products SET stock=?,purchase_price=? WHERE id=?",
-                                        (new_stock,price,pid))
-                            log_stock_movement(cur,pid,"STOCK IN",qty,previous,new_stock,f"Purchase #{purchase_id}")
+                                SELECT stock
+                                FROM products
+                                WHERE id = ?
+                            """, (pid,))
+
+                            product = cur.fetchone()
+
+                            if product is None:
+                                raise ValueError(
+                                    f"Product ID {pid} not found."
+                                )
+
+                            previous_stock = int(product["stock"])
+                            new_stock = previous_stock + qty
+
+                            cur.execute("""
+                                INSERT INTO purchase_items
+                                (purchase_id, product_id, quantity,
+                                 price, subtotal)
+                                VALUES (?, ?, ?, ?, ?)
+                            """, (
+                                purchase_id,
+                                pid,
+                                qty,
+                                price,
+                                qty * price
+                            ))
+
+                            cur.execute("""
+                                UPDATE products
+                                SET stock = ?, purchase_price = ?
+                                WHERE id = ?
+                            """, (
+                                new_stock,
+                                price,
+                                pid
+                            ))
+
+                            log_stock_movement(
+                                cur,
+                                pid,
+                                "STOCK IN",
+                                qty,
+                                previous_stock,
+                                new_stock,
+                                f"Purchase #{purchase_id}"
+                            )
+
                         conn.commit()
-                        st.success(f"Purchase #{purchase_id} saved. Total: {money(total)}")
+
+                        st.success(
+                            f"Purchase #{purchase_id} saved. "
+                            f"Total: {money(total)}"
+                        )
+
                         st.rerun()
+
                     except Exception as error:
                         conn.rollback()
                         st.error(f"Purchase failed: {error}")
+
                     finally:
                         conn.close()
+
     with tab2:
         history = get_data("""
-            SELECT pu.id AS purchase_id,s.supplier_name,pu.total_amount,pu.purchase_date
-            FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id ORDER BY pu.id DESC
+            SELECT
+                pu.id AS purchase_id,
+                s.supplier_name,
+                pu.total_amount,
+                pu.purchase_date
+            FROM purchases pu
+            LEFT JOIN suppliers s
+                ON s.id = pu.supplier_id
+            ORDER BY pu.id DESC
         """)
-        show_table(history,"No purchase records.")
+
+        show_table(history, "No purchase records.")
+
         if not history.empty:
-            purchase_id = st.selectbox("Purchase Details",history["purchase_id"].astype(int).tolist())
+            purchase_id = st.selectbox(
+                "Purchase Details",
+                history["purchase_id"].astype(int).tolist(),
+                key="purchase_history_details"
+            )
+
             details = get_data("""
-                SELECT p.product_name,pi.quantity,pi.price,pi.subtotal
-                FROM purchase_items pi JOIN products p ON p.id=pi.product_id
-                WHERE pi.purchase_id=?
-            """,(purchase_id,))
-            show_table(details,"No items found for this purchase.")
+                SELECT
+                    p.product_name,
+                    pi.quantity,
+                    pi.price,
+                    pi.subtotal
+                FROM purchase_items pi
+                JOIN products p
+                    ON p.id = pi.product_id
+                WHERE pi.purchase_id = ?
+            """, (purchase_id,))
+
+            show_table(details, "No items found for this purchase.")
+
+
 
 
 # =========================================================
@@ -1085,105 +1238,274 @@ elif selected_page == "Purchase Management":
 
 elif selected_page == "Sales & Billing":
     page_header("Sales & Billing")
-    tab1,tab2,tab3 = st.tabs(["Create Bill","Sales History","Invoice Details"])
+
+    tab1, tab2, tab3 = st.tabs([
+        "Create Bill", "Sales History", "Invoice Details"
+    ])
+
     with tab1:
-        customers,products = get_customers(),get_products()
+        customers = get_customers()
+        products = get_products()
+
         if products.empty:
             st.warning("Add products first.")
         else:
-            customer_options = {"Walk-in Customer":None}
+            customer_options = {"Walk-in Customer": None}
+
             if not customers.empty:
-                customer_options.update(make_options(customers,"customer_name"))
-            pmap = make_options(products,"product_name")
-            with st.form("sales_form"):
-                customer_label = st.selectbox("Customer",list(customer_options.keys()))
-                sale_date = st.date_input("Sale Date",date.today())
-                line_count = st.number_input("Number of Items",min_value=1,max_value=10,value=1)
-                items = []
-                for i in range(int(line_count)):
-                    c1,c2,c3 = st.columns(3)
-                    label = c1.selectbox("Product",list(pmap.keys()),key=f"sale_product_{i}")
-                    pid = pmap[label]
-                    product_row = products[products["id"]==pid].iloc[0]
-                    qty = c2.number_input("Quantity",min_value=1,value=1,key=f"sale_qty_{i}")
-                    price = c3.number_input("Selling Price",min_value=0.0,
-                                            value=float(product_row["selling_price"]),key=f"sale_price_{i}")
-                    items.append((pid,int(qty),float(price)))
-                submit = st.form_submit_button("Save Bill")
-                if submit:
-                    requested = {}
-                    for pid,qty,_ in items:
-                        requested[pid] = requested.get(pid,0)+qty
-                    conn = get_connection()
-                    try:
-                        cur = conn.cursor()
-                        for pid,qty in requested.items():
-                            cur.execute("SELECT product_name,stock FROM products WHERE id=?",(pid,))
-                            product = cur.fetchone()
-                            if product is None or int(product["stock"])<qty:
-                                pname = product["product_name"] if product else str(pid)
-                                raise ValueError(f"Insufficient stock for {pname}.")
-                        total = sum(qty*price for _,qty,price in items)
+                customer_options.update(
+                    make_options(customers, "customer_name")
+                )
+
+            pmap = make_options(products, "product_name")
+
+            customer_label = st.selectbox(
+                "Customer",
+                list(customer_options.keys()),
+                key="sale_customer"
+            )
+
+            sale_date = st.date_input(
+                "Sale Date",
+                date.today(),
+                key="sale_date"
+            )
+
+            line_count = st.number_input(
+                "Number of Items",
+                min_value=1,
+                max_value=10,
+                value=1,
+                step=1,
+                key="sale_line_count"
+            )
+
+            items = []
+            total = 0.0
+
+            for i in range(int(line_count)):
+                st.markdown(f"**Item {i + 1}**")
+
+                c1, c2, c3 = st.columns(3)
+
+                label = c1.selectbox(
+                    "Product",
+                    list(pmap.keys()),
+                    key=f"sale_product_{i}"
+                )
+
+                pid = pmap[label]
+
+                product_row = products[
+                    products["id"] == pid
+                ].iloc[0]
+
+                default_price = float(
+                    product_row["selling_price"] or 0
+                )
+
+                qty = c2.number_input(
+                    "Quantity",
+                    min_value=1,
+                    value=1,
+                    step=1,
+                    key=f"sale_qty_{i}"
+                )
+
+                price = c3.number_input(
+                    "Selling Price (₹)",
+                    min_value=0.0,
+                    value=default_price,
+                    step=1.0,
+                    key=f"sale_price_{i}_{pid}"
+                )
+
+                subtotal = int(qty) * float(price)
+                total += subtotal
+
+                st.caption(
+                    f"Item Subtotal: {money(subtotal)}"
+                )
+
+                items.append((pid, int(qty), float(price)))
+
+                st.divider()
+
+            st.subheader(f"Grand Total: {money(total)}")
+
+            if st.button(
+                "Save Bill",
+                type="primary",
+                use_container_width=True,
+                key="save_sales_bill"
+            ):
+                requested = {}
+
+                for pid, qty, _ in items:
+                    requested[pid] = requested.get(pid, 0) + qty
+
+                conn = get_connection()
+
+                try:
+                    cur = conn.cursor()
+
+                    for pid, qty in requested.items():
                         cur.execute("""
-                            INSERT INTO sales(customer_id,total_amount,sale_date) VALUES(?,?,?)
-                        """,(customer_options[customer_label],total,sale_date.isoformat()))
-                        sale_id = cur.lastrowid
-                        for pid,qty,price in items:
-                            cur.execute("""
-                                INSERT INTO sale_items(sale_id,product_id,quantity,price,subtotal)
-                                VALUES(?,?,?,?,?)
-                            """,(sale_id,pid,qty,price,qty*price))
-                        for pid,qty in requested.items():
-                            cur.execute("SELECT stock FROM products WHERE id=?",(pid,))
-                            previous = int(cur.fetchone()["stock"])
-                            new_stock = previous-qty
-                            cur.execute("""
-                                UPDATE products SET stock=stock-? WHERE id=? AND stock>=?
-                            """,(qty,pid,qty))
-                            if cur.rowcount != 1:
-                                raise ValueError("Stock changed. Please try again.")
-                            log_stock_movement(cur,pid,"STOCK OUT",qty,previous,new_stock,f"Sale #{sale_id}")
-                        conn.commit()
-                        st.session_state["last_sale_id"] = sale_id
-                        st.success(f"Bill #{sale_id} saved. Total: {money(total)}")
-                        st.rerun()
-                    except Exception as error:
-                        conn.rollback()
-                        st.error(f"Bill failed: {error}")
-                    finally:
-                        conn.close()
+                            SELECT product_name, stock
+                            FROM products
+                            WHERE id = ?
+                        """, (pid,))
+
+                        product = cur.fetchone()
+
+                        if product is None or int(product["stock"]) < qty:
+                            pname = (
+                                product["product_name"]
+                                if product else str(pid)
+                            )
+                            raise ValueError(
+                                f"Insufficient stock for {pname}."
+                            )
+
+                    cur.execute("""
+                        INSERT INTO sales
+                        (customer_id, total_amount, sale_date)
+                        VALUES (?, ?, ?)
+                    """, (
+                        customer_options[customer_label],
+                        total,
+                        sale_date.isoformat()
+                    ))
+
+                    sale_id = cur.lastrowid
+
+                    for pid, qty, price in items:
+                        cur.execute("""
+                            INSERT INTO sale_items
+                            (sale_id, product_id, quantity, price, subtotal)
+                            VALUES (?, ?, ?, ?, ?)
+                        """, (
+                            sale_id, pid, qty, price, qty * price
+                        ))
+
+                    for pid, qty in requested.items():
+                        cur.execute("""
+                            SELECT stock FROM products WHERE id = ?
+                        """, (pid,))
+
+                        previous = int(cur.fetchone()["stock"])
+                        new_stock = previous - qty
+
+                        cur.execute("""
+                            UPDATE products
+                            SET stock = stock - ?
+                            WHERE id = ? AND stock >= ?
+                        """, (qty, pid, qty))
+
+                        if cur.rowcount != 1:
+                            raise ValueError(
+                                "Stock changed. Please try again."
+                            )
+
+                        log_stock_movement(
+                            cur,
+                            pid,
+                            "STOCK OUT",
+                            qty,
+                            previous,
+                            new_stock,
+                            f"Sale #{sale_id}"
+                        )
+
+                    conn.commit()
+
+                    st.session_state["last_sale_id"] = sale_id
+
+                    st.success(
+                        f"Bill #{sale_id} saved. Total: {money(total)}"
+                    )
+
+                    st.rerun()
+
+                except Exception as error:
+                    conn.rollback()
+                    st.error(f"Bill failed: {error}")
+
+                finally:
+                    conn.close()
+
             last_id = st.session_state.get("last_sale_id")
+
             if last_id:
                 pdf_data = make_invoice_pdf(last_id)
+
                 if pdf_data:
-                    st.download_button("Download Last Invoice PDF",data=pdf_data,
-                        file_name=f"RetailPro_Invoice_{last_id}.pdf",mime="application/pdf")
+                    st.download_button(
+                        "Download Last Invoice PDF",
+                        data=pdf_data,
+                        file_name=f"RetailPro_Invoice_{last_id}.pdf",
+                        mime="application/pdf"
+                    )
+
     with tab2:
         history = get_data("""
-            SELECT s.id AS invoice_id,COALESCE(c.customer_name,'Walk-in Customer') AS customer,
-                   s.total_amount,s.sale_date
-            FROM sales s LEFT JOIN customers c ON c.id=s.customer_id ORDER BY s.id DESC
+            SELECT
+                s.id AS invoice_id,
+                COALESCE(c.customer_name, 'Walk-in Customer') AS customer,
+                s.total_amount,
+                s.sale_date
+            FROM sales s
+            LEFT JOIN customers c ON c.id = s.customer_id
+            ORDER BY s.id DESC
         """)
-        show_table(history,"No sales records.")
+
+        show_table(history, "No sales records.")
+
     with tab3:
         sales = get_data("SELECT id FROM sales ORDER BY id DESC")
+
         if sales.empty:
             st.info("No invoices available.")
         else:
-            sale_id = st.selectbox("Select Invoice",sales["id"].astype(int).tolist())
+            sale_id = st.selectbox(
+                "Select Invoice",
+                sales["id"].astype(int).tolist(),
+                key="invoice_details_select"
+            )
+
             details = get_data("""
-                SELECT p.product_name,si.quantity,si.price,si.subtotal
-                FROM sale_items si JOIN products p ON p.id=si.product_id WHERE si.sale_id=?
-            """,(sale_id,))
-            show_table(details,"No invoice items.")
-            sale = get_data("SELECT * FROM sales WHERE id=?",(sale_id,))
+                SELECT
+                    p.product_name,
+                    si.quantity,
+                    si.price,
+                    si.subtotal
+                FROM sale_items si
+                JOIN products p ON p.id = si.product_id
+                WHERE si.sale_id = ?
+            """, (sale_id,))
+
+            show_table(details, "No invoice items.")
+
+            sale = get_data(
+                "SELECT * FROM sales WHERE id = ?",
+                (sale_id,)
+            )
+
             if not sale.empty:
-                st.subheader(f"Grand Total: {money(sale.iloc[0]['total_amount'])}")
+                st.subheader(
+                    f"Grand Total: {money(sale.iloc[0]['total_amount'])}"
+                )
+
             pdf_data = make_invoice_pdf(sale_id)
+
             if pdf_data:
-                st.download_button("Download Invoice PDF",data=pdf_data,
-                    file_name=f"RetailPro_Invoice_{sale_id}.pdf",mime="application/pdf",
-                    key=f"invoice_{sale_id}")
+                st.download_button(
+                    "Download Invoice PDF",
+                    data=pdf_data,
+                    file_name=f"RetailPro_Invoice_{sale_id}.pdf",
+                    mime="application/pdf",
+                    key=f"invoice_{sale_id}"
+                )
 
 
 # =========================================================

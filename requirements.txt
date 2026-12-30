@@ -4,3 +4,4 @@ plotly
 reportlab
 pillow
 openpyxl
+xlrd

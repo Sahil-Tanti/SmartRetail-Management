@@ -6,9 +6,12 @@ __pycache__/
 # Virtual Environment
 .venv/
 venv/
+env/
 
 # Secrets
 .streamlit/secrets.toml
+.env
+.env.*
 
 # Database
 *.db
@@ -25,3 +28,11 @@ invoices/
 # OS
 .DS_Store
 Thumbs.db
+
+# Streamlit cache
+.streamlit/
+!.streamlit/config.toml
+
+# Temporary files
+*.log
+*.tmp
